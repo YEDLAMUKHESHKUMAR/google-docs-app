@@ -1,0 +1,249 @@
+Whenever i share notes with any user, make changes for him automatically...for that i need to map user id with socket it while connection. Do it later.
+
+what else features we wanted to add in the notes --> ask chatgpt...to gett the features list
+
+Phase 2 / Real-Time Improvements:
+🔄 Real-time sync for:
+
+Collaborator sidebar updates
+
+Note metadata (title edits, pin/archive, etc.)
+
+🧑‍🤝‍🧑 Permissions system:
+
+Collaborators can be viewer or editor
+
+Block editing if user has view-only permission
+
+🔗 Invite link-based sharing:
+
+Owner generates link with permissions
+
+User clicks ➜ gets added
+
+Optional: expiry, usage limit, revoking
+
+🪪 Display active users (who's online in note room)
+
+✏️ Note title editing UI (live sync)
+
+
+
+
+
+
+
+
+
+
+
+
+// NoteEditor.jsx
+
+import React, { useState, useEffect, useRef } from "react";
+import { useParams } from "react-router-dom";
+import { io } from "socket.io-client";
+import { URL } from "../utils/constants";
+import { socket } from "../utils/socket";
+import CollaboratorSidebar from "../components/CollaboratorSidebar";
+
+// const socket = io(URL); // Connect once
+
+const NoteEditor = () => {
+const { id: noteId } = useParams();
+const [content, setContent] = useState("");
+const [collabInput, setCollabInput] = useState("");
+const [shareStatus, setShareStatus] = useState("");
+const saveTimeout = useRef(null);
+const [collaborators, setCollaborators] = useState([]);
+const [owner, setOwner] = useState(null);
+const [unauthorized, setUnauthorized] = useState(false);
+const [isOwner, setIsOwner] = useState(false);
+
+useEffect(() => {
+const token = localStorage.getItem("token");
+console.log(token);
+// Fetch initial note content
+const fetchNote = async () => {
+const res = await fetch(`${URL}api/notes/${noteId}`, {
+headers: { Authorization: `Bearer ${token}` },
+});
+const data = await res.json();
+console.log("NoteEditor 28 : ", data);
+setContent(data.content || "");
+setCollaborators(data.collaborators || []);
+setOwner(data.owner || null);
+setIsOwner(data.isOwner || false);
+// console.log("owner", data.owner);
+};
+
+    fetchNote();
+
+    socket.emit("join-note", noteId);
+
+    socket.on("note-updated", ({ content }) => {
+      setContent(content);
+    });
+
+    socket.on("unauthorized", ({ message }) => {
+      setUnauthorized(true);
+    });
+    socket.on("authorized", ({ message }) => {
+      setUnauthorized(false);
+    });
+
+    socket.on("collaborator-removed", ({ userId }) => {
+      console.log("showing live changes after removing");
+      setCollaborators((prev) => prev.filter((user) => user._id !== userId));
+      const currentUserId = localStorage.getItem("userId");
+      console.log(userId, currentUserId);
+      if (userId === currentUserId) {
+        alert("🚫 You have been removed from this note.");
+        setUnauthorized(true); // Or navigate to home
+      }
+    });
+
+    socket.on("collaborator-added", ({ collaborator }) => {
+      setCollaborators((prev) => {
+        if (prev.some((user) => user._id === collaborator._id)) return prev;
+        return [...prev, collaborator];
+      });
+    });
+
+    return () => {
+      socket.off("note-updated");
+      socket.emit("leave-note", noteId);
+    };
+
+}, [noteId]);
+
+const handleChange = (e) => {
+const newContent = e.target.value;
+setContent(newContent);
+socket.emit("note-changed", { noteId, content: newContent });
+
+    if (saveTimeout.current) clearTimeout(saveTimeout.current);
+    saveTimeout.current = setTimeout(() => {
+      socket.emit("note-changed", { noteId, content: newContent });
+    }, 1000);
+
+};
+
+// 📌 Share handler
+const handleShare = async () => {
+const token = localStorage.getItem("token");
+setShareStatus("");
+
+    try {
+      const res = await fetch(`${URL}api/notes/share/${noteId}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ collaboratorIdentifier: collabInput }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || "Failed to share");
+      // socket.emit("shared-update", )
+      setShareStatus("✅ Shared successfully!");
+      setCollabInput("");
+    } catch (err) {
+      setShareStatus(`❌ ${err.message}`);
+    }
+
+};
+
+const removeCollaborator = async (collaboratorId) => {
+const token = localStorage.getItem("token");
+try {
+const res = await fetch(`${URL}api/notes/remove-collaborator/${noteId}`, {
+method: "DELETE",
+headers: {
+"Content-Type": "application/json",
+Authorization: `Bearer ${token}`,
+},
+body: JSON.stringify({ collaboratorId }),
+});
+const data = await res.json();
+if (!res.ok) throw new Error(data.message || "Failed to remove");
+setCollaborators((prev) => prev.filter((u) => u.\_id !== collaboratorId));
+} catch (err) {
+alert(`${err.message}`);
+}
+};
+
+return (
+<div>
+{unauthorized == true || localStorage.getItem("token") === null ? (
+<div> your are not authorized to view this note</div>
+) : (
+<div className="p-6">
+<h2 className="text-xl font-semibold text-cyan-400 mb-2">
+Real-Time Note
+</h2>
+
+          {/* 🚀 Collaborator Share UI */}
+          <div className="mb-4 flex items-center gap-2">
+            <input
+              type="text"
+              placeholder="Enter email or username"
+              value={collabInput}
+              onChange={(e) => setCollabInput(e.target.value)}
+              className="px-3 py-2 border border-cyan-400 rounded bg-white/10 text-black w-1/2"
+            />
+            <button
+              onClick={handleShare}
+              className="bg-cyan-500 hover:bg-cyan-600 text-white px-4 py-2 rounded"
+            >
+              Share
+            </button>
+            {shareStatus && <span className="ml-2 text-sm">{shareStatus}</span>}
+          </div>
+
+          <div className="mb-4">
+            <h3 className="text-cyan-300 font-semibold mb-1">Collaborators:</h3>
+            <div className="flex-col gap-3">
+              {/* Show owner */}
+              {owner && (
+                <div className="px-3 py-1 mb-4 w-36 bg-cyan-700 rounded text-white text-sm font-semibold">
+                  Owner: {owner.username || owner.email || "Unknown"}
+                </div>
+              )}
+              {/* Show collaborators */}
+              {collaborators.length === 0 && (
+                <p className="text-sm text-gray-400">No collaborators yet</p>
+              )}
+              {collaborators.map((user) => (
+                <div key={user._id} className="mb-1 flex gap-7">
+                  <div className="px-3 py-1 w-24 text-center bg-cyan-500 rounded text-white text-sm">
+                    {user.username || user.email}
+                  </div>
+                  {isOwner && (
+                    <button
+                      onClick={() => removeCollaborator(user._id)}
+                      className="bg-red-700 text-white px-3 py-1 w-24"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <textarea
+            className="w-full h-96 p-4 rounded-xl bg-white/10 border border-cyan-500 text-black"
+            value={content}
+            onChange={handleChange}
+            placeholder="Start typing..."
+          />
+        </div>
+      )}
+    </div>
+
+);
+};
+
+export default NoteEditor;
